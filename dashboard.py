@@ -66,7 +66,7 @@ def show_timeline(incident):
                          in_words(seconds_between(incident["detected_at"], first["finished_at"])),
                          help=f"First real action: {first['kind']} on {first['target']}, {who}.", border=True)
     else:
-        contained.metric("Contained after detection", "no real action", border=True)
+        contained.metric("Contained after detection", "none", border=True)
 
 
 def show_actions(incident, asked):
