@@ -1,0 +1,7 @@
+{
+  "note": "Mock data standing in for the GRC team",
+  "assets": [
+    {"asset_id": "DC01", "ip_or_url": "192.168.88.10", "criticality_tier": 1, "mtd_minutes": 60, "rpo_minutes": 15, "applicable_standards": ["ISO 27001", "NIST CSF 2.0"]},
+    {"asset_id": "LINUX01", "ip_or_url": "192.168.88.20", "criticality_tier": 2, "mtd_minutes": 240, "rpo_minutes": 60, "applicable_standards": ["ISO 27001"]}
+  ]
+}

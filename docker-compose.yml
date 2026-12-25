@@ -1,0 +1,31 @@
+# Start:  docker compose up --build     then open http://localhost:8501
+# Stop:   docker compose down           add -v to also forget the saved incidents
+services:
+  grc:
+    build: .
+    image: blueteam
+    command: python -m uvicorn mock_grc:app --host 0.0.0.0 --port 8100
+    ports: ["127.0.0.1:8100:8100"]          # this computer only, not the whole network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://127.0.0.1:8100/api/v1/assets/profile').raise_for_status()"]
+      interval: 5s
+      retries: 12
+
+  dashboard:
+    image: blueteam
+    depends_on:
+      grc: {condition: service_healthy}
+    environment:
+      SIMULATE_ALL: "1"                     # the lab machines are not here, so no real action
+      GRC_URL: http://grc:8100
+      LLM_URL: http://host.docker.internal:11434   # optional: Ollama on this computer
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["127.0.0.1:8501:8501"]
+    volumes: ["results:/app/data/out"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://127.0.0.1:8501/_stcore/health').raise_for_status()"]
+      interval: 5s
+      retries: 24
+
+volumes:
+  results:

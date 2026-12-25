@@ -1,0 +1,8 @@
+{
+  "note": "Mock data standing in for the Red team",
+  "finding_id": "FND-001",
+  "exercise_run_id": "RUN-2026-001",
+  "target_asset": "DC01",
+  "mitre_technique_id": "T1110.003",
+  "title": "Weak passwords allow password spraying"
+}

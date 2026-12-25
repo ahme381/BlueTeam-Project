@@ -1,0 +1,60 @@
+# Settings for the Blue Team pipeline. Never put passwords in this file.
+
+network:
+  gateway: 192.168.88.2
+  # These addresses are never blocked automatically.
+  protected_ips: [192.168.88.1, 192.168.88.2, 192.168.88.5, 192.168.88.10, 192.168.88.20, 192.168.88.130,
+                  192.168.116.1, 192.168.116.5]
+
+rules:
+  password_spray: {window_minutes: 10, min_users: 8, max_tries_per_user: 3}
+  password_guessing: {window_minutes: 5, min_failures: 6}
+  kerberoasting: {weak_encryption: ["0x17", "0x18"]}
+  after_compromise_minutes: 120
+  dns_tunneling: {window_minutes: 5, min_queries: 20, min_name_length: 30, min_unique_ratio: 0.8}
+
+anomaly:
+  window_minutes: 5
+  min_training_windows: 30     # below this the model stays off
+  neighbours: 5
+  training_quantile: 0.98
+  min_deviation: 3.0
+
+response:
+  live_actions: [disable_account, isolate_host, block_ip]   # really carried out. Everything else is simulated. [] = all simulated
+  block_minutes: 30
+  active_directory:
+    server: 192.168.88.10
+    user: LAB\svc_blueteam     # created by lab/setup-response-account.ps1, password typed in the dashboard
+    allowed_ou: OU=LabUsers,DC=lab,DC=local
+    never_touch: [administrator, krbtgt, guest, svc_blueteam]
+  linux:
+    user: blueteam             # created by lab/setup-linux01.ps1, together with the key
+    key_file: ~/.ssh/blueteam_linux01
+    hosts: {linux01: 192.168.88.20}   # only these can be isolated
+  opnsense:
+    url: https://192.168.88.5
+    fingerprint: 07596d6934c412ac31b001a584b5ed263449d7d6ee0c90d6078c34682775b2fb   # SHA-256 shown on the firewall's own screen
+    key_file: ~/.ssh/opnsense_apikey.txt
+    alias: BLOCKED_IPS
+    lab_networks: [192.168.88.0/24, 192.168.116.0/24]   # nothing outside these can be blocked
+
+llm:
+  url: http://127.0.0.1:11434
+  model: llama3.2:3b
+  num_gpu: 0                   # the GPU driver is too old for this Ollama version
+
+wazuh:
+  # Reached through an SSH tunnel, see README.md
+  url: https://127.0.0.1:9200
+  index: wazuh-alerts-4.x-*
+  ca_file: certs/root-ca.pem
+
+integration:
+  grc_url: ""                  # empty = use the local file below
+  assets_file: data/mock/assets_profile.json
+  runs_file: data/lab/ground_truth.csv      # Red team runs, only used to label the GRC reports
+
+paths:
+  database: data/out/blueteam.db
+  baseline: data/out/baseline.csv

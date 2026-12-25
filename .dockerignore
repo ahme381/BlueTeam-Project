@@ -1,0 +1,15 @@
+# Send nothing to Docker except this list.
+*
+!requirements.txt
+!config.yaml
+!dashboard.py
+!mock_grc.py
+!.streamlit
+!blueteam
+!tests
+!docker
+!data
+data/*
+!data/mock
+!data/samples
+**/__pycache__

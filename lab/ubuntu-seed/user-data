@@ -1,0 +1,33 @@
+#cloud-config
+# CNC 411 lab: Ubuntu Server 24.04 victim (LINUX01).
+# Everything is automatic except the username and password screen.
+autoinstall:
+  version: 1
+  interactive-sections:
+    - identity
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  timezone: Africa/Cairo
+  network:
+    version: 2
+    ethernets:
+      lab:
+        match:
+          name: "en*"
+        dhcp4: false
+        addresses: [192.168.88.20/24]
+        routes:
+          - to: default
+            via: 192.168.88.2
+        nameservers:
+          addresses: [192.168.88.2]
+  storage:
+    layout:
+      name: direct
+  ssh:
+    install-server: true
+    allow-pw: true
+  packages:
+    - open-vm-tools
+    - auditd

@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/out/
+# Raw lab alerts and run labels stay private.
+data/lab/
+certs/
+# The same scripts with the real lab passwords.
+lab/private/
+# Screenshots can show lab passwords.
+report/images/
+.env
+*.key
+*.pem
+*apikey*
