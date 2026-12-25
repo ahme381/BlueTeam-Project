@@ -27,6 +27,13 @@ def cfg():
 
 
 @pytest.fixture(autouse=True)
+def no_docker_settings(monkeypatch):
+    """Docker sets these. The tests must give the same result with and without them."""
+    for name in ("GRC_URL", "LLM_URL", "SIMULATE_ALL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def dc01(monkeypatch):
     """Stands in for DC01, so no test can reach the real one. Remembers which accounts are disabled."""
     disabled = set()
