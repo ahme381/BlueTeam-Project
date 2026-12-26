@@ -3,15 +3,17 @@ import copy
 import csv
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 import mock_grc
-from blueteam import active_directory, explainer, linux_host, opnsense
+from blueteam import active_directory, explainer, integration, linux_host, opnsense
+from blueteam.__main__ import process
 from blueteam.active_directory import ResponseError, set_account
 from blueteam.anomaly import detect_anomalies, save_baseline
 from blueteam.detector import detect
 from blueteam.evaluate import evaluate, sensitivity
-from blueteam.integration import find_run, grc_report, load_assets, load_runs
+from blueteam.integration import find_run, grc_report, load_assets, load_runs, send_all, to_contract
 from blueteam.linux_host import set_isolation
 from blueteam.models import load_config, ROOT
 from blueteam.normalizer import clean_ip, clean_user, normalize, normalize_all
@@ -29,7 +31,7 @@ def cfg():
 @pytest.fixture(autouse=True)
 def no_docker_settings(monkeypatch):
     """Docker sets these. The tests must give the same result with and without them."""
-    for name in ("GRC_URL", "LLM_URL", "SIMULATE_ALL"):
+    for name in ("GRC_URL", "GRC_TOKEN", "EXERCISE_RUN_ID", "LLM_URL", "SIMULATE_ALL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -344,18 +346,85 @@ def test_live_action_without_a_connection_fails_openly(cfg, incidents, tmp_path)
 
 # Exchanging and measuring
 
-def test_grc_accepts_our_report(cfg, incidents, tmp_path):
-    store = save_all(incidents, cfg, tmp_path / "t.db")
-    item = next(i for i in store.incidents() if i["technique"] == "T1071.004")
-    report = grc_report(item, store.actions(item["incident_id"]))
-    assert report["mttd_sec"] is None                              # replayed logs have no detection time
-    assert report["residual_status"] == "simulated_only"
+@pytest.fixture
+def grc(cfg, monkeypatch, tmp_path):
+    """Sends our requests to the mock GRC API without a network."""
+    mock_grc.RECEIVED.clear()
     api = TestClient(mock_grc.app)
-    assert api.post("/api/v1/incidents", json=report).json()["status"] == "created"
-    report["exercise_run_id"] = "RUN-2026-001"
-    assert api.post("/api/v1/incidents", json=report).status_code == 422
-    good = api.post("/api/v1/incidents", json=report, headers={"X-Exercise-Run-ID": "RUN-2026-001"})
-    assert good.json()["status"] == "updated"
+    cfg["integration"].update(grc_url="http://grc", exercise_run_id="RUN-2026-001",
+                              assets_cache=str(tmp_path / "cache.json"))
+    monkeypatch.setattr(integration.requests, "get", lambda url, timeout, **more: api.get(url[len("http://grc"):], **more))
+    monkeypatch.setattr(integration.requests, "post", lambda url, timeout, **more: api.post(url[len("http://grc"):], **more))
+    return api
+
+
+def reports_of(store):
+    return [grc_report(i, store.actions(i["incident_id"])) for i in store.incidents()]
+
+
+def test_grc_accepts_our_reports_once(cfg, incidents, tmp_path, grc):
+    store = save_all(incidents, cfg, tmp_path / "t.db")
+    reports = reports_of(store)
+    assert all(r["mttd_sec"] is None for r in reports)             # replayed logs have no detection time
+    assert all(line.endswith(": accepted") for line in send_all(reports, store, cfg))
+    assert all(line.endswith(": duplicate_ignored") for line in send_all(reports, store, cfg))
+    assert len(grc.get("/api/v1/incidents").json()) == len(incidents)
+
+    reports[0]["mttd_sec"] = 8.3                                   # a change is an update, not a second incident
+    assert send_all(reports[:1], store, cfg)[0].endswith(": accepted")
+    received = grc.get("/api/v1/incidents").json()
+    assert len(received) == len(incidents) and received[0]["mttd_sec"] == 8
+
+
+def test_contained_is_not_reported_as_fixed(cfg):
+    report = {"incident_id": "INC-1", "exercise_run_id": "RUN-2026-001", "target_asset": "DC01",
+              "mitre_technique_id": "T1110.003", "mttd_sec": 8.3, "mttc_sec": 0.9, "mttr_sec": 0.9,
+              "containment_action": "block_ip:1.2.3.4", "residual_status": "contained"}
+    body, _ = to_contract(report, [], cfg)
+    assert (body["residual_status"], body["incident_status"]) == ("retest_pending", "contained")
+    body, _ = to_contract({**report, "residual_status": "simulated_only"}, [], cfg)
+    assert (body["residual_status"], body["incident_status"]) == ("open", "suspected")
+
+
+@pytest.mark.parametrize("change", [{"exercise_run_id": None}, {"mitre_technique_id": "ANOMALY"}, {"target_asset": "wazuh"}])
+def test_reports_that_grc_cannot_take_are_named(cfg, change):
+    report = {"incident_id": "INC-1", "exercise_run_id": "RUN-2026-001", "target_asset": "DC01",
+              "mitre_technique_id": "T1110.003", **change}
+    body, reason = to_contract(report, [], cfg)
+    assert body is None and reason
+
+
+def test_grc_asset_numbers_become_machine_names(cfg, grc, monkeypatch):
+    answer = [{"asset_id": "AST-005", "hostname": None, "ip_or_url": None, "criticality_tier": "Critical"},
+              {"asset_id": "AST-009", "hostname": "LINUX01.lab.local", "ip_or_url": "10.0.0.9", "criticality_tier": "High"}]
+    monkeypatch.setattr(mock_grc, "ASSETS", answer)
+    assets, note = load_assets(cfg)
+    assert note == ""
+    assert (assets["dc01"]["asset_id"], assets["dc01"]["ip_or_url"]) == ("AST-005", "192.168.88.10")
+    assert assets["linux01"]["ip_or_url"] == "10.0.0.9"
+
+
+def test_detection_goes_on_when_grc_is_down(cfg, grc, monkeypatch, tmp_path):
+    def down(*args, **more):
+        raise requests.ConnectionError
+    monkeypatch.setattr(mock_grc, "ASSETS", [{"asset_id": "AST-005", "criticality_tier": "High"}])
+    load_assets(cfg)                                               # fills the cache
+    monkeypatch.setattr(integration.requests, "get", down)
+    monkeypatch.setattr(integration.requests, "post", down)
+    store = Store(tmp_path / "t.db")
+    process(scenarios().alerts, cfg, store, live=True)
+    assert store.incidents()
+    assets, note = load_assets(cfg)
+    assert assets["dc01"]["criticality_tier"] == "High" and "last good answer" in note
+    assert "did not answer" in send_all(reports_of(store), store, cfg)[-1]
+
+
+@pytest.mark.parametrize("answer", [None, "text", {"assets": 5}, [{"no": "id"}], [None]])
+def test_a_broken_asset_list_is_not_used(cfg, grc, monkeypatch, answer):
+    monkeypatch.setattr(integration.requests, "get", lambda *a, **k: type("Reply", (), {
+        "raise_for_status": lambda self: None, "json": lambda self: answer})())
+    assets, note = load_assets(cfg)
+    assert assets["dc01"]["criticality_tier"] == 1 and "our own asset file" in note
 
 
 def test_a_missed_step_is_not_hidden_by_the_next_one(tmp_path):
@@ -377,7 +446,7 @@ def test_scores_count_the_missed_attack_and_the_false_alarm(cfg, incidents, tmp_
         writer = csv.writer(out)
         writer.writerow(["exercise_run_id", "mitre_technique_id", "source_ip", "target", "start_utc", "end_utc"])
         writer.writerows(scenarios().runs)
-    runs, assets = load_runs(truth), load_assets(cfg)
+    runs, assets = load_runs(truth), load_assets(cfg)[0]
     result = evaluate([i.to_dict() for i in incidents], runs, assets)
     # Missed: the slow spray. False alarm: the administrator who edited cron.
     assert (result["tp"], result["fn"], result["fp"], result["tn"]) == (7, 1, 1, 2)

@@ -7,7 +7,7 @@ import streamlit as st
 
 from blueteam.active_directory import ResponseError
 from blueteam.explainer import llm_summary, plain_explanation
-from blueteam.integration import grc_report, load_assets, load_runs, seconds_between, send_report
+from blueteam.integration import grc_report, load_assets, load_runs, seconds_between, send_all
 from blueteam.models import ROOT, load_config
 from blueteam.opnsense import blocked
 from blueteam.responder import NEEDS_APPROVAL, NEEDS_PASSWORD, is_live
@@ -195,11 +195,9 @@ def page():
 
 def show_exchange(incidents):
     """What we receive from GRC and the Red team, and what GRC gets back."""
-    try:
-        assets = load_assets(cfg)
-    except (OSError, ValueError) as error:              # includes a GRC server that does not answer
-        st.error(f"The asset profiles could not be read ({type(error).__name__}).")
-        return
+    assets, problem = load_assets(cfg)
+    if problem:
+        st.warning(problem)
     st.markdown("**From GRC: which machines matter most**")
     table = pd.DataFrame(assets.values())
     table["applicable_standards"] = table["applicable_standards"].map(", ".join)
@@ -217,10 +215,7 @@ def show_exchange(incidents):
     save.download_button("Download JSON", json.dumps(reports, indent=2), "grc_reports.json", "application/json")
     if send.button("Send to GRC", disabled=not cfg["integration"]["grc_url"],
                    help="Needs integration.grc_url in config.yaml, or the GRC_URL variable."):
-        try:
-            st.toast(f"GRC accepted {len([send_report(r, cfg) for r in reports])} reports.")
-        except (OSError, ValueError) as error:
-            st.error(f"GRC did not accept the reports ({type(error).__name__}).")
+        st.code("\n".join(send_all(reports, store, cfg)), language=None)
     with st.expander("Newest report as JSON"):
         st.json(reports[-1])
 

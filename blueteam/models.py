@@ -10,9 +10,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_config(path=ROOT / "config.yaml"):
-    """Reads config.yaml. Docker changes three settings with environment variables."""
+    """Reads config.yaml. Environment variables can change a few settings."""
     cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     cfg["integration"]["grc_url"] = os.environ.get("GRC_URL", cfg["integration"]["grc_url"])
+    cfg["integration"]["grc_token"] = os.environ.get("GRC_TOKEN", cfg["integration"]["grc_token"])
+    cfg["integration"]["exercise_run_id"] = os.environ.get("EXERCISE_RUN_ID", cfg["integration"]["exercise_run_id"])
     cfg["llm"]["url"] = os.environ.get("LLM_URL", cfg["llm"]["url"])
     if os.environ.get("SIMULATE_ALL"):
         cfg["response"]["live_actions"] = []

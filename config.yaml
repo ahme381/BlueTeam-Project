@@ -52,7 +52,11 @@ wazuh:
 
 integration:
   grc_url: ""                  # empty = use the local file below
+  grc_token: ""                # never here: use the GRC_TOKEN variable
+  exercise_run_id: ""          # or EXERCISE_RUN_ID: used in reports when runs_file has no matching run
+  asset_ids: {DC01: AST-005, LINUX01: AST-003}   # GRC register numbers, used when GRC sends no hostname
   assets_file: data/mock/assets_profile.json
+  assets_cache: data/out/grc_assets.json    # last good answer from GRC, used while it is down
   runs_file: data/lab/ground_truth.csv      # Red team runs, only used to label the GRC reports
 
 paths:

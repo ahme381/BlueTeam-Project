@@ -1,6 +1,8 @@
 """Data exchange with the GRC and Red teams."""
 import csv
+import hashlib
 import json
+import uuid
 from datetime import datetime, timedelta
 
 import requests
@@ -11,15 +13,45 @@ CONTAINMENT_STATES = ("done", "undone", "simulated")
 
 
 def load_assets(cfg):
-    """Asset profiles from the GRC API, or from the mock file when no address is set."""
-    url = cfg["integration"]["grc_url"]
-    if url:
-        reply = requests.get(url + "/api/v1/assets/profile", timeout=10)
+    """Returns (assets by machine name, note). The note is empty when everything is normal.
+
+    Detection must go on when GRC is down, so its last good answer is used, then our own file."""
+    settings = cfg["integration"]
+    local = json.loads((ROOT / settings["assets_file"]).read_text(encoding="utf-8"))["assets"]
+    if not settings["grc_url"]:
+        return by_name(local, cfg), ""
+    cache = ROOT / settings["assets_cache"]
+    try:
+        reply = requests.get(settings["grc_url"] + "/api/v1/assets/profile", headers=login(cfg), timeout=5)
         reply.raise_for_status()
-        assets = reply.json()["assets"]
-    else:
-        assets = json.loads((ROOT / cfg["integration"]["assets_file"]).read_text(encoding="utf-8"))["assets"]
-    return {asset["asset_id"].lower(): asset for asset in assets}
+        answer = reply.json()
+        received = answer["assets"] if isinstance(answer, dict) else answer
+        assets = by_name(received, cfg, local)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(received), encoding="utf-8")
+        return assets, ""
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
+        problem = f"GRC gave no usable asset list ({type(error).__name__})."
+    try:
+        return by_name(json.loads(cache.read_text(encoding="utf-8")), cfg, local), f"{problem} Using its last good answer."
+    except (OSError, ValueError):
+        return by_name(local, cfg), f"{problem} Using our own asset file."
+
+
+def login(cfg):
+    token = cfg["integration"]["grc_token"]
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def by_name(assets, cfg, local=()):
+    """GRC numbers its assets (AST-005), our events use machine names (dc01)."""
+    names = {number: name for name, number in cfg["integration"]["asset_ids"].items()}
+    addresses = {a["asset_id"].lower(): a["ip_or_url"] for a in local}
+    result = {}
+    for asset in assets:
+        name = (asset.get("hostname") or names.get(asset["asset_id"], asset["asset_id"])).split(".")[0].lower()
+        result[name] = {**asset, "ip_or_url": asset.get("ip_or_url") or addresses.get(name, "")}
+    return result
 
 
 def load_runs(path):
@@ -92,10 +124,57 @@ def grc_report(incident, actions, runs=()):
 
 
 def send_report(report, cfg):
-    url = cfg["integration"]["grc_url"]
-    if not url:
+    """Posts one report. Returns what GRC did with it."""
+    headers = {**login(cfg), "X-Exercise-Run-ID": report["exercise_run_id"]}
+    reply = requests.post(cfg["integration"]["grc_url"] + "/api/v1/incidents", json=report, headers=headers, timeout=10)
+    if reply.status_code >= 400:
+        return f"refused ({reply.status_code}): {reply.text[:200]}"
+    return reply.json()["status"]
+
+
+def to_contract(report, actions, cfg):
+    """Our report in the format all three courses agreed on (grc/contracts/schemas/incident.schema.json).
+    Returns (body, reason). One of them is empty: the reason says why a report cannot be sent."""
+    run_id = report["exercise_run_id"] or cfg["integration"]["exercise_run_id"]
+    if not run_id:
+        return None, "it matches no exercise run"
+    if report["mitre_technique_id"] == "ANOMALY":
+        return None, "unusual activity has no MITRE number, an analyst reviews it first"
+    asset_id = cfg["integration"]["asset_ids"].get(report["target_asset"].upper(), report["target_asset"])
+    if not asset_id.startswith("AST-"):
+        return None, f"{asset_id} is not in the GRC register"
+
+    def whole(seconds):
+        return None if seconds is None or seconds < 0 else round(seconds)
+
+    contained = report["residual_status"] == "contained"
+    person = any(a["decided_by"] and a["status"] in ("done", "undone") for a in actions)
+    return {
+        # The same incident always gets the same UUID, so GRC sees an update and not a second incident.
+        "incident_id": str(uuid.UUID(bytes=hashlib.sha256(report["incident_id"].encode()).digest()[:16], version=4)),
+        "exercise_run_id": run_id,
+        "target_asset": asset_id,
+        "mitre_technique_id": report["mitre_technique_id"],
+        "mttd_sec": whole(report["mttd_sec"]),
+        "mttc_sec": whole(report["mttc_sec"]),
+        "mttr_sec": whole(report["mttr_sec"]),
+        "containment_action": None if report["containment_action"] == "none" else report["containment_action"],
+        # Contained is not fixed: only a new test of the weakness can close it.
+        "residual_status": "retest_pending" if contained else "open",
+        "incident_status": "contained" if contained else "confirmed" if person else "suspected",
+    }, ""
+
+
+def send_all(reports, store, cfg):
+    """Sends every report and returns one line for each. A second click sends no duplicates."""
+    if not cfg["integration"]["grc_url"]:
         raise ValueError("Set integration.grc_url in config.yaml first.")
-    headers = {"X-Exercise-Run-ID": report["exercise_run_id"]} if report["exercise_run_id"] else {}
-    reply = requests.post(url + "/api/v1/incidents", json=report, headers=headers, timeout=10)
-    reply.raise_for_status()
-    return reply.json()
+    lines = []
+    for report in reports:
+        body, reason = to_contract(report, store.actions(report["incident_id"]), cfg)
+        try:
+            result = f"not sent, {reason}" if reason else send_report(store.with_version(body), cfg)
+        except (requests.RequestException, ValueError, KeyError) as error:
+            return lines + [f"GRC did not answer ({type(error).__name__}). Nothing is lost, send again later."]
+        lines.append(f"{report['incident_id']}: {result}")
+    return lines

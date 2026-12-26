@@ -137,10 +137,12 @@ To repeat the demo: press Undo for each finished action, stop live detection, ru
 | Variable | Effect |
 |---|---|
 | `GRC_URL` | Address of the GRC API. Empty uses `data/mock/assets_profile.json` |
+| `GRC_TOKEN` | The `blue` token of the GRC project. Never write it in a file that is committed |
+| `EXERCISE_RUN_ID` | For a live exercise: the run ID for reports that match no run in `runs_file` |
 | `LLM_URL` | Address of Ollama |
 | `SIMULATE_ALL` | Any value turns every action into a simulation |
 
-Passwords are typed when needed and are never read from a file or a variable.
+Passwords for the lab actions are typed when needed and never saved.
 
 ## API
 
@@ -149,24 +151,47 @@ Passwords are typed when needed and are never read from a file or a variable.
 | Method and path | Purpose |
 |---|---|
 | `GET /api/v1/assets/profile` | Asset profiles: `asset_id`, `ip_or_url`, `criticality_tier`, `mtd_minutes`, `rpo_minutes`, `applicable_standards` |
-| `POST /api/v1/incidents` | Receives one incident report. The header `X-Exercise-Run-ID` must match `exercise_run_id` |
+| `POST /api/v1/incidents` | Receives one incident report, in the format of the shared contract. The header `X-Exercise-Run-ID` must match `exercise_run_id` |
 | `GET /api/v1/incidents` | Everything received so far |
 
-One real report from the lab:
+One real report from the lab, as GRC receives it:
 
 ```json
 {
-  "incident_id": "INC-03c8281116",
+  "incident_id": "c8f2f189-7228-4b3c-954a-5eeed0b2442b",
   "exercise_run_id": "RUN-2026-013",
-  "target_asset": "DC01",
+  "target_asset": "AST-005",
   "mitre_technique_id": "T1110.003",
-  "mttd_sec": 8.3,
-  "mttc_sec": 0.9,
+  "mttd_sec": 8,
+  "mttc_sec": 1,
   "mttr_sec": null,
   "containment_action": "block_ip:192.168.116.129",
-  "residual_status": "containment_pending"
+  "residual_status": "open",
+  "incident_status": "suspected",
+  "version": 1798322546,
+  "timestamp": "2026-12-26T22:02:26.584Z"
 }
 ```
+
+The dashboard shows our own IDs, machine names and exact times. `to_contract` in `blueteam/integration.py` turns them into this format when sending.
+
+## Connect to the real GRC project
+
+Tested on 2026-12-27 with the CNC 419 project on the same computer: 10 lab incidents were accepted, and sending them again created no duplicates.
+
+```powershell
+$env:GRC_URL = "http://127.0.0.1:8000"
+$env:GRC_TOKEN = "the blue token from SERVICE_TOKENS in the .env file of GRC"
+$env:EXERCISE_RUN_ID = "RUN-2026-001"
+python -m streamlit run dashboard.py
+```
+
+Then press **Send to GRC** in the tab "Assets and GRC". Set the same variables in the window that runs `python -m blueteam live`.
+
+- GRC numbers its assets. `asset_ids` in `config.yaml` says that DC01 is AST-005 and LINUX01 is AST-003. A `hostname` in the GRC register is used first.
+- If GRC is down, detection goes on with its last good asset list, or with our own file. Reports can be sent again later.
+- A contained attack is sent as `retest_pending`, because only a new test shows that the weakness is gone.
+- Not sent: `ANOMALY` incidents, which have no MITRE number, and incidents without a run ID.
 
 ## Lab scripts
 

@@ -10,7 +10,7 @@ from .anomaly import detect_anomalies, save_baseline
 from .collector import WazuhReader, read_file, write_file
 from .detector import detect, join_cases
 from .evaluate import evaluate, save_results, sensitivity
-from .integration import grc_report, load_assets, load_runs, send_report
+from .integration import grc_report, load_assets, load_runs, send_all
 from .models import ROOT, load_config
 from .normalizer import normalize_all
 from .store import Store
@@ -26,7 +26,9 @@ def analyse(events, cfg):
 def process(alerts, cfg, store, live):
     events, skipped = normalize_all(alerts)
     incidents, note = analyse(events, cfg)
-    assets = load_assets(cfg)
+    assets, problem = load_assets(cfg)
+    if problem:
+        print(problem)
     for incident in incidents:
         store.save(incident, assets.get(incident.host.lower(), {}), cfg, live)
     print(f"{len(alerts)} alerts, {len(events)} events, {skipped} skipped, {len(incidents)} incidents. {note}")
@@ -90,7 +92,7 @@ def main():
     elif args.command == "evaluate":
         events, _ = normalize_all(load(args.file))
         incidents, note = analyse(events, cfg)
-        runs, assets = load_runs(args.truth), load_assets(cfg)
+        runs, assets = load_runs(args.truth), load_assets(cfg)[0]
         result = evaluate([i.to_dict() for i in incidents], runs, assets)
         result["synthetic"] = any(e.synthetic for e in events)
         table = sensitivity(events, runs, assets, cfg)
@@ -115,8 +117,7 @@ def main():
         out.write_text(json.dumps(reports, indent=2), encoding="utf-8")
         print(f"Saved {len(reports)} reports to {out}")
         if args.send:
-            for item in reports:
-                print(send_report(item, cfg))
+            print(*send_all(reports, store, cfg), sep="\n")
 
 
 if __name__ == "__main__":

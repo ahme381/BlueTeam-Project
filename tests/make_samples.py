@@ -27,7 +27,7 @@ class Samples:
     def run(self, technique, start, end, target="DC01", source=KALI):
         def text(seconds):
             return (START + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.runs.append([f"RUN-SYN-{len(self.runs) + 1:03d}", technique, source, target, text(start), text(end)])
+        self.runs.append([f"RUN-0000-{len(self.runs) + 1:03d}", technique, source, target, text(start), text(end)])
 
     def windows(self, seconds, event_id, **info):
         self.add(seconds, "DC01", ["windows"], {"win": {

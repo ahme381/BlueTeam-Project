@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS actions (
     status TEXT NOT NULL, note TEXT DEFAULT '', decided_by TEXT, decided_at TEXT, finished_at TEXT);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, actor TEXT NOT NULL, what TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sent (incident_id TEXT PRIMARY KEY, body TEXT NOT NULL, version INTEGER, time TEXT);
 """
 
 
@@ -149,6 +150,17 @@ class Store:
         self.run("UPDATE actions SET status=?, note=?, finished_at=? WHERE action_id=?",
                  (status, note, now(), action_id))
         self.log(actor, f"{action['kind']} on {action['target']}: {status}. {note}")
+
+    def with_version(self, body):
+        """Adds the version and time that GRC needs. They change only when the content changes.
+        The version is a clock value, so it keeps rising after new-session starts an empty database."""
+        text, time = json.dumps(body, sort_keys=True), now().replace("+00:00", "Z")
+        old = next(iter(self.rows("SELECT * FROM sent WHERE incident_id=?", (body["incident_id"],))), None)
+        if old and old["body"] == text:
+            return {**body, "version": old["version"], "timestamp": old["time"]}
+        version = max(int(datetime.now(timezone.utc).timestamp()), old["version"] + 1 if old else 0)
+        self.run("INSERT OR REPLACE INTO sent VALUES (?, ?, ?, ?)", (body["incident_id"], text, version, time))
+        return {**body, "version": version, "timestamp": time}
 
     def incidents(self):
         result = []
