@@ -507,3 +507,17 @@ def test_dashboard_page_opens(monkeypatch):
     page = AppTest.from_file(str(ROOT / "dashboard.py"), default_timeout=60).run()
     assert not page.exception
     assert [tab.label for tab in page.tabs] == ["Attacks", "Assets and GRC", "Evaluation", "History"]
+
+
+def test_a_second_block_in_the_same_case_has_its_own_undo(cfg, monkeypatch, tmp_path):
+    """The attacker was blocked, released, and blocked again by a later step of the same case."""
+    from streamlit.testing.v1 import AppTest
+    store = save_all(detect(normalize_all(scenarios().alerts)[0], cfg), cfg, tmp_path / "t.db")
+    blocks = [a for a in store.actions() if a["kind"] == "block_ip"]
+    twins = next([a, *same] for a in blocks if (same := store.same_actions(a["action_id"])))
+    store.run("UPDATE actions SET status='undone' WHERE kind='block_ip'")
+    store.run("UPDATE actions SET status='done' WHERE action_id=?", (twins[1]["action_id"],))
+    monkeypatch.setattr("blueteam.models.load_config", lambda: {**cfg, "paths": {**cfg["paths"], "database": str(tmp_path / "t.db")}})
+    page = AppTest.from_file(str(ROOT / "dashboard.py"), default_timeout=60).run()
+    assert not page.exception
+    assert [b.key for b in page.button if b.label == "Undo"] == [f"undo-{twins[1]['action_id']}"]

@@ -69,8 +69,7 @@ def show_timeline(incident):
         contained.metric("Contained after detection", "none", border=True)
 
 
-def show_actions(incident, asked):
-    """asked: actions already shown in this case, so the same question appears only once."""
+def show_actions(incident):
     actions = store.actions(incident["incident_id"])
     if not actions:
         st.write("No automatic action. An analyst should review this.")
@@ -79,11 +78,6 @@ def show_actions(incident, asked):
         status = action["status"]
         name = (f":{STATUS_COLOR.get(status, 'gray')}-badge[{STATUS[status]}] "
                 f"**{action['kind']}** on `{action['target']}`")
-        repeated = (action["kind"], action["target"]) in asked
-        asked.add((action["kind"], action["target"]))
-        if repeated:
-            text.markdown(f"{name}. Same action as above, one decision covers both.")
-            continue
         text.markdown(f"{name}. {action['note']}")
         needs_password = action["kind"] in NEEDS_PASSWORD and is_live(action["kind"], cfg) and not password
         if status == "pending" or (status == "failed" and NEEDS_APPROVAL[action["kind"]]):
@@ -104,7 +98,8 @@ def show_actions(incident, asked):
                     st.rerun()
 
 
-def show_incident(incident, asked):
+def show_incident(incident, steps):
+    """steps: all incidents of the same case, this one included."""
     asset = incident["asset"]
     st.subheader(incident["name"])
     with st.container(horizontal=True):
@@ -113,6 +108,10 @@ def show_incident(incident, asked):
         st.badge(f"{incident['host']}, criticality tier {asset.get('criticality_tier', '?')}", color="blue")
         st.badge("Found by a rule" if incident["detector"] == "rule" else "Found by the ML model", color="gray")
     st.caption(f"{pd.Timestamp(incident['start']):%Y-%m-%d} | {incident['incident_id']}")
+    if len(steps) > 1:
+        st.info(f"Step {steps.index(incident) + 1} of {len(steps)} in one attack story: "
+                f"{' > '.join(s['name'] for s in steps)}. One approval covers the same action in every step.",
+                icon=":material/link:")
     show_timeline(incident)
     st.markdown("**Why it was flagged**")
     st.write(plain_explanation(incident))
@@ -127,7 +126,7 @@ def show_incident(incident, asked):
                       (text, note, incident["incident_id"]))
         st.rerun()
     st.markdown("**Response**")
-    show_actions(incident, asked)
+    show_actions(incident)
     with st.expander(f"Evidence: {len(incident['event_ids'])} log events"):
         st.json(incident["facts"])
         st.code("\n".join(incident["event_ids"]), language=None)
@@ -177,13 +176,11 @@ def page():
     with attacks:
         if not cases:
             st.write("No attacks detected.")
-        newest_first = sorted(cases.items(), key=lambda c: c[1][0]["start"], reverse=True)
-        for number, (case_id, steps) in enumerate(newest_first):
-            with st.expander(" > ".join(s["name"] for s in steps) + f"  ({case_id})", expanded=number == 0):
-                asked = set()
-                for step in steps:
-                    with st.container(border=True):
-                        show_incident(step, asked)
+        newest = max((i["start"] for i in incidents), default="")
+        for item in reversed(incidents):                    # one card for each attack, newest first
+            title = f"{item['name']} on {item['host']}, {pd.Timestamp(item['start']):%H:%M:%S} UTC"
+            with st.expander(title, expanded=item["start"] == newest):
+                show_incident(item, cases[item["case_id"]])
     with exchange:
         show_exchange(incidents)
     with results:
